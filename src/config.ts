@@ -15,6 +15,7 @@ export type Env = {
   MEDIA_RETENTION_DAYS?: string;
   QUOTA_WARN?: string;
   SENDS_PER_HOUR?: string;
+  STATUS_REPLY?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   ALLOWED_EMAILS?: string;
@@ -42,6 +43,8 @@ export type Config = {
   sendsPerHour: number;
   /** 公式アカウントの呼び名。道具の説明と許可の画面に出す */
   accountName: string;
+  /** メンションだけされて、渡す返事が溜まっていなければ、今月の残りを返信で返す (STATUS_REPLY=off で止める) */
+  statusReply: boolean;
   /** OAuth (Claude のコネクタなどがつなぐ)。Google のクライアントと、使ってよいメールを設定したときだけ */
   oauth: OAuthConfig | undefined;
 };
@@ -104,6 +107,14 @@ function readOAuthConfig(env: Vars): OAuthConfig | undefined {
   return { googleClientId, googleClientSecret, allowedEmails };
 }
 
+function readSwitch(env: Vars, name: keyof Env, fallback: boolean): boolean {
+  const value = text(env, name)?.toLowerCase();
+  if (value === undefined) return fallback;
+  if (value === "on") return true;
+  if (value === "off") return false;
+  throw new Error(`${name} は on か off`);
+}
+
 /**
  * @param requestOrigin 受けたリクエストのオリジン。PUBLIC_URL を書いていなければ、これを外から見た URL にする。
  *   Workers に届くリクエストのホストは、この Worker に向けたもの (workers.dev か、付けたドメイン) だけなので、
@@ -124,6 +135,7 @@ export function readConfig(env: Vars, requestOrigin = "http://localhost"): Confi
     quotaWarn: number("QUOTA_WARN", 20),
     sendsPerHour: number("SENDS_PER_HOUR", 10),
     accountName: text(env, "ACCOUNT_NAME") ?? "このアカウント",
+    statusReply: readSwitch(env, "STATUS_REPLY", true),
     oauth: readOAuthConfig(env),
   };
 }

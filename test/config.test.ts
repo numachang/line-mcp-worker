@@ -17,6 +17,12 @@ describe("config", () => {
     expect(config.publicUrl.origin).toBe("https://line.example.com");
   });
 
+  it("STATUS_REPLY は既定で on。off で止め、ほかの値は断る", () => {
+    expect(readConfig(line).statusReply).toBe(true);
+    expect(readConfig({ ...line, STATUS_REPLY: "OFF" }).statusReply).toBe(false);
+    expect(() => readConfig({ ...line, STATUS_REPLY: "no" })).toThrow("STATUS_REPLY");
+  });
+
   it("LINE のチャネルの値がなければ断る", () => {
     expect(() => readConfig({ LINE_CHANNEL_SECRET: "s" })).toThrow("LINE_CHANNEL_ACCESS_TOKEN");
   });

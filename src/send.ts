@@ -1,7 +1,7 @@
 import { type Db, get, run } from "./db";
 import type { Deps } from "./deps";
 import { type PreparedImage, prepareImage } from "./images";
-import type { ConversationKind, Mentionee } from "./line";
+import type { ConversationKind, Mentionee, SentMessage } from "./line";
 import { knownMembers } from "./messages";
 
 /*
@@ -18,7 +18,17 @@ import { knownMembers } from "./messages";
  * 見かけた人だけ (messages.ts の knownMembers)
  * 画像は、本文のあとに同じ push で送る (images.ts。1 回の push は、メッセージの数によらず人数分の通数)
  * 断ったときと失敗したときは知らせる (NOTIFY_WEBHOOK)
+ *
+ * delivery が queue なら、すぐには送らずに溜めておき、次にこのアカウントが呼ばれたとき (グループでのメンション、
+ * 1 対 1 で届いたメッセージ) に、そのイベントの replyToken で返信して渡す (reply.ts)。返信は月の通数に数えない。
+ * 守りは 1 から 5 まで同じ (4 の通数は使わないので見ない)。QUEUE_TTL_MS のうちに呼ばれなければ捨てる
  */
+
+/** 溜めたものを渡せる間 */
+export const QUEUE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** push ですぐ送るか、溜めておいて次に呼ばれたときに返信で渡すか */
+export type Delivery = "push" | "queue";
 
 export type SendInput = {
   conversationId: string;
@@ -29,6 +39,8 @@ export type SendInput = {
   imageUrl?: string | undefined;
   /** 送る画像: 届いた画像の mediaId */
   imageMediaId?: string | undefined;
+  /** 既定は push */
+  delivery?: Delivery | undefined;
 };
 
 export type SendRefusal =
@@ -63,7 +75,29 @@ export type SendResult =
       /** 画像も送ったときの、画像のメッセージの id */
       imageMessageId?: string;
     }
-  | { sent: false; code: SendRefusal; message: string };
+  | {
+      sent: false;
+      queued: true;
+      clientMessageId: string;
+      duplicate: boolean;
+      /** これを過ぎても呼ばれなければ捨てる (ミリ秒) */
+      expiresAt: number;
+      /** この会話に溜まっている数 (これを含む) */
+      queuedInConversation: number;
+    }
+  | { sent: false; queued?: undefined; code: SendRefusal; message: string };
+
+/** 溜めたものを渡すのに要るもの (sends.payload の JSON) */
+export type QueuedPayload = {
+  /** LINE に渡す本文 (メンションがあれば textV2 の形) */
+  text?: string;
+  mentions?: Record<string, Mentionee>;
+  /** 保存して読み返すときの本文 */
+  display?: string;
+  quoteToken?: string;
+  quoteMessageId?: string;
+  image?: PreparedImage;
+};
 
 const HOUR_MS = 60 * 60 * 1000;
 const MENTION = /\{@(all|U[0-9a-f]{32})\}/g;
@@ -137,10 +171,72 @@ type SendRow = {
   conversation_id: string;
   text: string;
   image: string | null;
-  status: "sending" | "sent" | "failed";
+  delivery: "push" | "reply";
+  status: "sending" | "sent" | "failed" | "queued" | "expired" | "canceled";
   message_id: string | null;
   cost: number;
+  expires_at: number | null;
 };
+
+/**
+ * 送ったもの (テキストと画像) を、このアカウントの発言 (user_id が NULL) として残す。
+ * sent は、送ったメッセージを送った順に (テキスト、画像)
+ */
+export async function recordSent(
+  deps: Deps,
+  conversationId: string,
+  payload: Pick<QueuedPayload, "display" | "quoteMessageId" | "image">,
+  sent: SentMessage[],
+) {
+  const textSent = payload.display === undefined ? undefined : sent[0];
+  const imageSent = payload.image === undefined ? undefined : sent[sent.length - 1];
+  if (textSent !== undefined) {
+    await run(
+      deps.db,
+      `INSERT INTO messages (id, conversation_id, user_id, at, type, text, quoted_message_id, quote_token)
+       VALUES (?, ?, NULL, ?, 'text', ?, ?, ?)
+       ON CONFLICT DO NOTHING`,
+      textSent.id,
+      conversationId,
+      deps.now(),
+      payload.display ?? null,
+      payload.quoteMessageId ?? null,
+      textSent.quoteToken,
+    );
+  }
+  if (imageSent !== undefined && payload.image !== undefined) {
+    await run(
+      deps.db,
+      `INSERT INTO messages (id, conversation_id, user_id, at, type, quote_token,
+         media_status, media_type, media_size, media_stored_at, media_key)
+       VALUES (?, ?, NULL, ?, 'image', ?, 'stored', ?, ?, ?, ?)
+       ON CONFLICT DO NOTHING`,
+      imageSent.id,
+      conversationId,
+      deps.now(),
+      imageSent.quoteToken,
+      payload.image.contentType,
+      payload.image.size,
+      deps.now(),
+      payload.image.key,
+    );
+  }
+  return { textSent, imageSent };
+}
+
+/** その会話に溜まっていて、まだ渡せるものの数 */
+export async function queuedCount(deps: Deps, conversationId: string): Promise<number> {
+  return (
+    (
+      await get<{ n: number }>(
+        deps.db,
+        "SELECT count(*) AS n FROM sends WHERE conversation_id = ? AND status = 'queued' AND expires_at > ?",
+        conversationId,
+        deps.now(),
+      )
+    )?.n ?? 0
+  );
+}
 
 export async function sendMessage(deps: Deps, input: SendInput): Promise<SendResult> {
   const { db } = deps;
@@ -183,9 +279,10 @@ export async function sendMessage(deps: Deps, input: SendInput): Promise<SendRes
     return refuse("mention_not_allowed", "1 対 1 の会話ではメンションできない");
   }
 
+  const delivery = input.delivery ?? "push";
   const previous = await get<SendRow>(
     db,
-    `SELECT conversation_id, text, image, status, message_id, cost FROM sends
+    `SELECT conversation_id, text, image, delivery, status, message_id, cost, expires_at FROM sends
      WHERE client_message_id = ?`,
     input.clientMessageId,
   );
@@ -193,12 +290,32 @@ export async function sendMessage(deps: Deps, input: SendInput): Promise<SendRes
     previous !== undefined &&
     (previous.conversation_id !== input.conversationId ||
       previous.text !== (text ?? "") ||
-      previous.image !== imageSource)
+      previous.image !== imageSource ||
+      previous.delivery !== (delivery === "queue" ? "reply" : "push"))
   ) {
     return refuse(
       "idempotency_conflict",
-      "同じ clientMessageId で、別の宛先か本文か画像が送られた",
+      "同じ clientMessageId で、別の宛先か本文か画像か送り方が送られた",
     );
+  }
+  if (previous?.status === "expired" || previous?.status === "canceled") {
+    return refuse(
+      "idempotency_conflict",
+      "この clientMessageId で溜めたものは、期限が切れたか取り消した。送り直すなら新しい UUID で",
+    );
+  }
+  if (
+    previous?.delivery === "reply" &&
+    (previous.status === "queued" || previous.status === "sending")
+  ) {
+    return {
+      sent: false,
+      queued: true,
+      clientMessageId: input.clientMessageId,
+      duplicate: true,
+      expiresAt: previous.expires_at ?? 0,
+      queuedInConversation: await queuedCount(deps, conversation.id),
+    };
   }
   if (previous?.status === "sent") {
     return {
@@ -233,13 +350,57 @@ export async function sendMessage(deps: Deps, input: SendInput): Promise<SendRes
       await get<{ n: number }>(
         db,
         `SELECT count(*) AS n FROM sends
-       WHERE requested_at > ? AND status != 'failed' AND client_message_id != ?`,
+       WHERE requested_at > ? AND status IN ('sending', 'sent', 'queued') AND client_message_id != ?`,
         now - HOUR_MS,
         input.clientMessageId,
       )
     )?.n ?? 0;
   if (recent >= deps.config.sendsPerHour) {
     return refuse("rate_limited", `1 時間に ${deps.config.sendsPerHour} 回まで`);
+  }
+
+  if (delivery === "queue") {
+    let image: PreparedImage | undefined;
+    if (imageSource !== null) {
+      const prepared = await prepareImage(deps, input);
+      if ("code" in prepared) return refuse(prepared.code, prepared.message);
+      image = prepared;
+    }
+    const payload: QueuedPayload = {
+      ...(rendered !== undefined && {
+        text: rendered.text,
+        display: rendered.display,
+        ...(rendered.mentions !== undefined && { mentions: rendered.mentions }),
+      }),
+      ...(quoteToken !== undefined && { quoteToken }),
+      ...(input.quoteMessageId !== undefined && { quoteMessageId: input.quoteMessageId }),
+      ...(image !== undefined && { image }),
+    };
+    const expiresAt = now + QUEUE_TTL_MS;
+    await run(
+      db,
+      `INSERT INTO sends (client_message_id, conversation_id, text, image, delivery, status, cost,
+         requested_at, payload, expires_at)
+       VALUES (?, ?, ?, ?, 'reply', 'queued', 0, ?, ?, ?)
+       ON CONFLICT (client_message_id) DO UPDATE SET status = 'queued', error = NULL, attempts = 0,
+         requested_at = excluded.requested_at, payload = excluded.payload,
+         expires_at = excluded.expires_at`,
+      input.clientMessageId,
+      input.conversationId,
+      text ?? "",
+      imageSource,
+      now,
+      JSON.stringify(payload),
+      expiresAt,
+    );
+    return {
+      sent: false,
+      queued: true,
+      clientMessageId: input.clientMessageId,
+      duplicate: false,
+      expiresAt,
+      queuedInConversation: await queuedCount(deps, conversation.id),
+    };
   }
 
   const [quota, cost] = await Promise.all([deps.line.quota(), deps.line.memberCount(conversation)]);
@@ -293,8 +454,6 @@ export async function sendMessage(deps: Deps, input: SendInput): Promise<SendRes
   }
 
   const sent = pushed === "alreadySent" ? [] : pushed.sent;
-  const textSent = rendered === undefined ? undefined : sent[0];
-  const imageSent = image === undefined ? undefined : sent[sent.length - 1];
   const messageId = sent[0]?.id ?? null;
   await run(
     db,
@@ -303,37 +462,16 @@ export async function sendMessage(deps: Deps, input: SendInput): Promise<SendRes
     deps.now(),
     input.clientMessageId,
   );
-  if (textSent !== undefined && rendered !== undefined) {
-    await run(
-      db,
-      `INSERT INTO messages (id, conversation_id, user_id, at, type, text, quoted_message_id, quote_token)
-       VALUES (?, ?, NULL, ?, 'text', ?, ?, ?)
-       ON CONFLICT DO NOTHING`,
-      textSent.id,
-      conversation.id,
-      deps.now(),
-      rendered.display,
-      input.quoteMessageId ?? null,
-      textSent.quoteToken,
-    );
-  }
-  if (imageSent !== undefined && image !== undefined) {
-    await run(
-      db,
-      `INSERT INTO messages (id, conversation_id, user_id, at, type, quote_token,
-         media_status, media_type, media_size, media_stored_at, media_key)
-       VALUES (?, ?, NULL, ?, 'image', ?, 'stored', ?, ?, ?, ?)
-       ON CONFLICT DO NOTHING`,
-      imageSent.id,
-      conversation.id,
-      deps.now(),
-      imageSent.quoteToken,
-      image.contentType,
-      image.size,
-      deps.now(),
-      image.key,
-    );
-  }
+  const { imageSent } = await recordSent(
+    deps,
+    conversation.id,
+    {
+      ...(rendered !== undefined && { display: rendered.display }),
+      ...(input.quoteMessageId !== undefined && { quoteMessageId: input.quoteMessageId }),
+      ...(image !== undefined && { image }),
+    },
+    sent,
+  );
   const status = quotaStatus(deps.config.quotaWarn, remainingAfter, cost);
   if (status.low) {
     void deps.notify(`送った: ${label}。今月の残りは ${remainingAfter} 通`);

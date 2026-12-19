@@ -26,6 +26,7 @@ async function setup(
     quota?: { limit: number | null; used: number };
     fetch?: typeof fetch;
     line?: Partial<LineApi>;
+    statusReply?: boolean;
   } = {},
 ) {
   const t = createTestDeps(
@@ -33,7 +34,10 @@ async function setup(
       ...(options.quota !== undefined && { quota: async () => options.quota as never }),
       ...options.line,
     },
-    options.fetch === undefined ? {} : { fetch: options.fetch },
+    {
+      ...(options.fetch !== undefined && { fetch: options.fetch }),
+      ...(options.statusReply !== undefined && { statusReply: options.statusReply }),
+    },
   );
   await run(
     t.deps.db,
@@ -339,5 +343,171 @@ describe("send_message", () => {
     });
     expect(missing.text(quoteOnly)).toContain("quote_needs_text");
     expect([...html.pushes, ...large.pushes, ...missing.pushes]).toHaveLength(0);
+  });
+});
+
+/** このアカウントへのメンション。rest はメンションのあとに書くこと */
+function mention(replyToken: string, rest = "", fields: Record<string, unknown> = {}) {
+  const e = textEvent(`@テスト${rest}`, fields);
+  return {
+    ...e,
+    replyToken,
+    message: {
+      ...e.message,
+      mention: { mentionees: [{ index: 0, length: 4, type: "user", isSelf: true }] },
+    },
+  };
+}
+
+describe("溜めて、呼ばれたら返信で渡す", () => {
+  it("delivery: queue は送らずに溜め、メンションされたら返信で渡す", async () => {
+    const { app, send, pushes, replies, client, deps } = await setup();
+    const id = randomUUID();
+    const res = await send({
+      conversationId: GROUP,
+      text: "明日は晴れ",
+      delivery: "queue",
+      clientMessageId: id,
+    });
+    expect(res.structuredContent).toEqual({
+      sent: false,
+      queued: true,
+      clientMessageId: id,
+      duplicate: false,
+      cost: 0,
+      expiresAt: "2026-12-17 21:00",
+      queuedInConversation: 1,
+    });
+    expect(pushes).toEqual([]);
+    const list = (await client.callTool({
+      name: "list_conversations",
+      arguments: {},
+    })) as ToolResult;
+    expect(list.structuredContent).toMatchObject({ conversations: [{ id: GROUP, queued: 1 }] });
+
+    await postWebhook(app, [mention("rt-1")]);
+    expect(replies).toEqual([
+      { replyToken: "rt-1", items: [expect.objectContaining({ text: "明日は晴れ" })] },
+    ]);
+    expect(await get(deps.db, "SELECT status, cost, message_id FROM sends")).toEqual({
+      status: "sent",
+      cost: 0,
+      message_id: "700000000000000100",
+    });
+    expect(await get(deps.db, "SELECT id, text FROM messages WHERE user_id IS NULL")).toEqual({
+      id: "700000000000000100",
+      text: "明日は晴れ",
+    });
+
+    // 同じ clientMessageId でもう一度溜めても、2 度は渡さない。送り方を変えたら断る
+    const again = await send({
+      conversationId: GROUP,
+      text: "明日は晴れ",
+      delivery: "queue",
+      clientMessageId: id,
+    });
+    expect(again.structuredContent).toMatchObject({ sent: true, duplicate: true, cost: 0 });
+    const conflict = await send({ conversationId: GROUP, text: "明日は晴れ", clientMessageId: id });
+    expect(conflict.isError).toBe(true);
+  });
+
+  it("溜まっていなければ、メンションだけのときに今月の残りを返す", async () => {
+    const { app, replies, deps } = await setup();
+    await postWebhook(app, [mention("rt-1", " 明日の天気は?"), mention("rt-2", "　")]);
+    expect(replies).toEqual([
+      {
+        replyToken: "rt-2",
+        items: [
+          {
+            text: "今月の残りは 188 通です (このグループへは 1 回 4 通で、あと 47 回)。預かっている返事はありません。",
+          },
+        ],
+      },
+    ]);
+    expect(await get(deps.db, "SELECT text FROM messages WHERE user_id IS NULL")).toEqual({
+      text: expect.stringContaining("今月の残りは 188 通"),
+    });
+
+    const off = await setup({ statusReply: false });
+    await postWebhook(off.app, [mention("rt-3")]);
+    expect(off.replies).toEqual([]);
+  });
+
+  it("1 対 1 では、相手からメッセージが届いたら渡す", async () => {
+    const { app, send, replies, deps } = await setup();
+    await postWebhook(app, [textEvent("やあ", { source: { type: "user", userId: MOM } })]);
+    await run(deps.db, "UPDATE conversations SET allowed = 1 WHERE id = ?", MOM);
+    await send({ conversationId: MOM, text: "あとで電話する", delivery: "queue" });
+    await postWebhook(app, [
+      textEvent("了解", { source: { type: "user", userId: MOM }, replyToken: "rt-1" }),
+      textEvent("待ってる", { source: { type: "user", userId: MOM }, replyToken: "rt-2" }),
+    ]);
+    expect(replies).toEqual([
+      { replyToken: "rt-1", items: [expect.objectContaining({ text: "あとで電話する" })] },
+    ]);
+  });
+
+  it("1 回で渡すのは LINE のメッセージ 5 つまで。残りは次に呼ばれたときに渡す", async () => {
+    const { app, send, replies } = await setup();
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      await send({ conversationId: GROUP, text: `その ${n}`, delivery: "queue" });
+    }
+    await postWebhook(app, [mention("rt-1"), mention("rt-2")]);
+    expect(replies.map((r) => r.items.map((i) => i.text))).toEqual([
+      ["その 1", "その 2", "その 3", "その 4", "その 5"],
+      ["その 6"],
+    ]);
+  });
+
+  it("取り消せる。呼ばれないまま 24 時間たてば捨てて知らせる", async () => {
+    const { app, send, replies, client, advance, notices, text, deps } = await setup();
+    const canceled = randomUUID();
+    await send({
+      conversationId: GROUP,
+      text: "やっぱりやめる",
+      delivery: "queue",
+      clientMessageId: canceled,
+    });
+    await send({ conversationId: GROUP, text: "届かない", delivery: "queue" });
+    const cancel = (await client.callTool({
+      name: "cancel_queued",
+      arguments: { clientMessageId: canceled },
+    })) as ToolResult;
+    expect(cancel.structuredContent).toEqual({ canceled: true });
+    const twice = (await client.callTool({
+      name: "cancel_queued",
+      arguments: { clientMessageId: canceled },
+    })) as ToolResult;
+    expect(text(twice)).toContain("not_queued");
+
+    advance(24 * 60 * 60 * 1000 + 1);
+    await runJobs(deps);
+    expect(notices).toContain("溜めた返事を、呼ばれないまま期限で捨てた: 家族");
+    await postWebhook(app, [mention("rt-1")]);
+    expect(replies).toEqual([
+      {
+        replyToken: "rt-1",
+        items: [{ text: expect.stringContaining("預かっている返事はありません") }],
+      },
+    ]);
+  });
+
+  it("返信に失敗したら溜めたままにし、3 回失敗したら諦めて知らせる", async () => {
+    const { app, send, notices, deps } = await setup({
+      line: {
+        reply: async () => {
+          throw new Error("LINE 400: Invalid reply token");
+        },
+      },
+    });
+    await send({ conversationId: GROUP, text: "渡したい", delivery: "queue" });
+    await postWebhook(app, [mention("rt-1"), mention("rt-2")]);
+    expect(await get(deps.db, "SELECT status, attempts FROM sends")).toEqual({
+      status: "queued",
+      attempts: 2,
+    });
+    await postWebhook(app, [mention("rt-3")]);
+    expect(await get(deps.db, "SELECT status FROM sends")).toEqual({ status: "failed" });
+    expect(notices).toContain(`溜めた返事を渡せなかった: ${GROUP}。LINE 400: Invalid reply token`);
   });
 });

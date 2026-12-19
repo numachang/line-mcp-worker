@@ -2,6 +2,7 @@ import { all, run } from "./db";
 import type { Deps } from "./deps";
 import type { ConversationKind } from "./line";
 import { expireOAuth } from "./oauth";
+import { expireQueued } from "./reply";
 
 /*
  * Webhook のあと (waitUntil) と、5 分ごと (Cron Triggers) に動かす仕事。重なって動いても、
@@ -10,6 +11,7 @@ import { expireOAuth } from "./oauth";
  * - 画像などのメディアを LINE から取って置く (LINE 側は保持期間に限りがある)。置き場に入らない大きさなら印だけ
  * - 残す日数を過ぎたメディアを消す
  * - 期限の切れた OAuth のコード・トークン・ログインを消す
+ * - 呼ばれないまま期限の切れた、溜めた返事を捨てる (reply.ts)
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -22,6 +24,7 @@ export async function runJobs(deps: Deps) {
   await fetchMedia(deps);
   await expireMedia(deps);
   await expireOAuth(deps.db, deps.now());
+  await expireQueued(deps);
 }
 
 async function fetchConversationNames(deps: Deps) {

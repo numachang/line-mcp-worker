@@ -23,6 +23,7 @@ import {
   unreadCount,
 } from "./messages";
 import { authenticateOAuthToken, mcpResource, resourceMetadataUrl } from "./oauth";
+import { cancelQueued } from "./reply";
 import { quotaStatus, sendMessage } from "./send";
 import { authenticateToken } from "./tokens";
 
@@ -99,6 +100,15 @@ const SendMessageInput = z.object({
   imageMediaId: MessageIdSchema.optional().describe(
     "送る画像: get_messages の mediaId (届いた画像を送り直す)。imageUrl と片方だけ",
   ),
+  delivery: z
+    .enum(["push", "queue"])
+    .optional()
+    .describe(
+      "push (既定): すぐ送り、月の通数を使う。queue: 溜めておき、次にこのアカウントが呼ばれたとき (グループでメンションされる、1 対 1 で相手からメッセージが届く) に返信で渡す。通数を使わない。24 時間呼ばれなければ捨てる",
+    ),
+});
+const CancelQueuedInput = z.object({
+  clientMessageId: z.uuid().describe("send_message で溜めたときの clientMessageId"),
 });
 
 function createServer(deps: Deps): McpServer {
@@ -109,6 +119,7 @@ function createServer(deps: Deps): McpServer {
     "新しい発言は list_conversations で未読のある会話を見て、get_messages を conversationId だけで呼ぶ (未読の古いものから返る)。読み終えたら mark_read で未読の印を進める。",
     "時刻は日本時間 (JST)。from が「(このアカウント)」のものは、このアカウントが送ったもの。",
     "send_message で送るのは、宛先と本文を利用者に見せて確かめてからにする。送ると取り消せず、相手に届き、月の送信の枠を使う。",
+    "急がないものは send_message の delivery を queue にすると、通数を使わずに済む (溜めておき、相手がこのアカウントをメンションしたときに返信で渡す)。急ぐものは push。どちらにするかは、利用者に確かめるときに一緒に決める。",
     "グループで人をメンションするときは、list_members の userId を本文に {@userId} と書く (全員なら {@all})。「@名前」と文字で書いても通知は届かない。",
     UNTRUSTED,
   ].join("\n");
@@ -126,12 +137,13 @@ function createServer(deps: Deps): McpServer {
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ unreadOnly }) => {
-      const conversations = (await listConversations(db)).map((c) => ({
+      const conversations = (await listConversations(db, deps.now())).map((c) => ({
         id: c.id,
         name: c.name ?? "(名前不明)",
         kind: c.kind,
         ...(c.joined === 0 && { left: true }),
         unread: c.unread,
+        ...(c.queued > 0 && { queued: c.queued }),
         lastAt: c.last?.at ?? 0,
         ...(c.last !== undefined && { lastMessage: toOutMessage(c.last) }),
       }));
@@ -398,7 +410,9 @@ function createServer(deps: Deps): McpServer {
         "グループで人をメンションするには、本文に {@userId} (list_members の userId) か、全員なら {@all} と書く。送ると @表示名 になり、相手に通知が届く。「@名前」と文字で書いても通知は届かない。1 対 1 ではメンションできない。" +
         "画像は imageUrl (https の JPEG か PNG、1 MB まで) か imageMediaId (届いた画像) で、本文と一緒に送っても通数は 1 回分。" +
         "clientMessageId は送る内容ごとに新しく作った UUID。応答を受け取れずにやり直すときは同じ値を渡すと、2 度は送らない。" +
-        "結果の quotaLow が true なら今月の残りが少ない (sendsLeft はこの会話にあと何回送れるか) ので、利用者に伝える。",
+        "結果の quotaLow が true なら今月の残りが少ない (sendsLeft はこの会話にあと何回送れるか) ので、利用者に伝える。" +
+        "delivery を queue にすると、すぐには送らずに溜め (結果は queued: true)、次にこのアカウントが呼ばれたときに返信で渡す (通数を使わない)。" +
+        "グループではメンションされたとき、1 対 1 では相手からメッセージが届いたとき。急がない返事に向く。相手が呼ばなければ届かず、24 時間で捨てる (知らせが届く)。取り消すには cancel_queued。",
       inputSchema: SendMessageInput,
       annotations: {
         readOnlyHint: false,
@@ -410,9 +424,43 @@ function createServer(deps: Deps): McpServer {
     },
     async (input) => {
       const sent = await sendMessage(deps, input);
-      if (!sent.sent) return failure(`${sent.code}: ${sent.message}`);
-      const { sent: _, ...rest } = sent;
-      return result({ sent: true, ...rest });
+      if (sent.sent) {
+        const { sent: _, ...rest } = sent;
+        return result({ sent: true, ...rest });
+      }
+      if (sent.queued === undefined) return failure(`${sent.code}: ${sent.message}`);
+      return result({
+        sent: false,
+        queued: true,
+        clientMessageId: sent.clientMessageId,
+        duplicate: sent.duplicate,
+        cost: 0,
+        expiresAt: formatJst(sent.expiresAt),
+        queuedInConversation: sent.queuedInConversation,
+      });
+    },
+  );
+
+  server.registerTool(
+    "cancel_queued",
+    {
+      title: "溜めた返事を取り消す",
+      description:
+        "send_message の delivery: queue で溜めて、まだ渡していない返事を取り消す。渡したあとは取り消せない。",
+      inputSchema: CancelQueuedInput,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      scopeChallenge: requireScopes("read", "write"),
+    },
+    async ({ clientMessageId }) => {
+      if (!(await cancelQueued(deps, clientMessageId))) {
+        return failure("not_queued: 溜まっていない (渡したか、期限が切れたか、取り消した)");
+      }
+      return result({ canceled: true });
     },
   );
 
@@ -494,6 +542,7 @@ for (const [schema, sample] of [
   [GetQuotaInput, {}],
   [MarkReadInput, { conversationId: "C" }],
   [SendMessageInput, { conversationId: "C", text: "t", clientMessageId: "x" }],
+  [CancelQueuedInput, { clientMessageId: "x" }],
 ] as const) {
   schema.safeParse(sample);
 }

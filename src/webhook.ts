@@ -1,6 +1,7 @@
 import { get, run } from "./db";
 import type { Deps } from "./deps";
 import type { ConversationRef } from "./line";
+import { answerCall, callOf } from "./reply";
 
 /*
  * LINE の Webhook を受けて保存する (docs/design.md の「Webhook で受けて保存する」)。
@@ -8,7 +9,8 @@ import type { ConversationRef } from "./line";
  * - 署名を確かめてから読む。同じ webhookEventId は 1 度だけ扱う (再配送で同じイベントが来る)
  * - 1 対 1 の会話はいつも保存する。グループと複数人トークは、許可したもの (conversations.allowed) だけ。
  *   許可していないグループに招待されたら、何も保存せずに知らせる (CLI で許可するか退出する)
- * - replyToken は保存しない (返信は push で送る)
+ * - replyToken は保存しない。このアカウントが呼ばれたら (グループでのメンション、1 対 1 で届いたメッセージ)、
+ *   その場で使って、溜めた返事か今月の残りを返す (reply.ts)
  * - 名前とメディアの取得は時間がかかるので、ここでは印だけ付け、jobs.ts があとで取る
  * - このアカウントに話しかけられたら知らせる (noticeIfAddressed)。AI は自分から読みに来ないと気づかないので
  */
@@ -37,14 +39,18 @@ type LineMessage = {
   stickerId?: string;
   keywords?: string[];
   imageSet?: { id: string; index?: number; total?: number };
-  /** テキストのメンション。isSelf はこのアカウントへのメンション */
-  mention?: { mentionees?: { type: string; isSelf?: boolean }[] };
+  /** テキストのメンション。isSelf はこのアカウントへのメンション。index と length は本文の中の場所 */
+  mention?: {
+    mentionees?: { type: string; isSelf?: boolean; index?: number; length?: number }[];
+  };
 };
 
 type LineEvent = {
   type: string;
   webhookEventId: string;
   timestamp: number;
+  /** 返信に使う。1 回だけ、受けてから 1 分ほどで切れる */
+  replyToken?: string;
   source?: Source;
   message?: LineMessage;
   unsend?: { messageId: string };
@@ -212,6 +218,11 @@ async function saveMessage(deps: Deps, event: LineEvent, conversation: Conversat
     media ? (message.contentProvider?.type === "external" ? "external" : "pending") : null,
   );
   if (inserted.changes > 0 && userId !== undefined) {
+    // 返信は replyToken が切れる前に。知らせより先にする
+    const call = callOf(conversation, message.text, message.mention?.mentionees);
+    if (call !== undefined && event.replyToken !== undefined) {
+      await answerCall(deps, conversation, event.replyToken, call);
+    }
     await noticeIfAddressed(deps, message, conversation, userId);
   }
 }

@@ -25,11 +25,12 @@ export type TestApp = ReturnType<typeof bindApp>;
 
 export function createTestDeps(
   overrides: Partial<LineApi> = {},
-  options: { oauth?: boolean; fetch?: typeof fetch; d1Media?: boolean } = {},
+  options: { oauth?: boolean; fetch?: typeof fetch; d1Media?: boolean; statusReply?: boolean } = {},
 ) {
   const db = createTestD1();
   const notices: string[] = [];
   const pushes: Parameters<LineApi["push"]>[0][] = [];
+  const replies: { replyToken: string; items: Parameters<LineApi["reply"]>[1] }[] = [];
   const readTokens: string[] = [];
   const files = new Map<string, ArrayBuffer>();
   let clock = Date.parse("2026-12-16T12:00:00Z");
@@ -55,6 +56,18 @@ export function createTestDeps(
         })),
       };
     },
+    reply: async (replyToken, items) => {
+      replies.push({ replyToken, items });
+      const count = items.reduce(
+        (n, item) => n + (item.text === undefined ? 0 : 1) + (item.imageUrl === undefined ? 0 : 1),
+        0,
+      );
+      return Array.from({ length: count }, (_, i) => ({
+        // 返信で送ったものは 7…
+        id: `7${String(replies.length).padStart(15, "0")}${String(i).padStart(2, "0")}`,
+        quoteToken: "reply-q",
+      }));
+    },
     markAsRead: async (token) => {
       readTokens.push(token);
     },
@@ -78,6 +91,7 @@ export function createTestDeps(
     quotaWarn: 20,
     sendsPerHour: 10,
     accountName: "テスト",
+    statusReply: options.statusReply ?? true,
     oauth:
       options.oauth === false
         ? undefined
@@ -106,6 +120,7 @@ export function createTestDeps(
     deps,
     notices,
     pushes,
+    replies,
     readTokens,
     files,
     app: bindApp(deps),

@@ -124,6 +124,8 @@ function countUnread(conversationId: string, readSeq: string): string {
 
 export type ConversationSummary = Pick<ConversationRow, "id" | "kind" | "name" | "joined"> & {
   unread: number;
+  /** 溜めて、呼ばれるのを待っている返事の数 (send.ts の delivery: queue) */
+  queued: number;
   /** 最後のメッセージ。まだなければ undefined */
   last: MessageRow | undefined;
 };
@@ -132,27 +134,32 @@ export type ConversationSummary = Pick<ConversationRow, "id" | "kind" | "name" |
  * MCP から見える会話の一覧に、未読の数と最後のメッセージを付けて、1 回の問い合わせで読む。
  * 会話ごとに問い合わせると、D1 への行き来が会話の数の 2 倍になる (docs/design.md の「CPU 時間」)
  */
-export async function listConversations(db: Db): Promise<ConversationSummary[]> {
+export async function listConversations(db: Db, now: number): Promise<ConversationSummary[]> {
   const rows = await all<
     { c_id: string; c_kind: ConversationRow["kind"]; c_name: string | null; c_joined: number } & {
       c_unread: number;
+      c_queued: number;
     } & { [K in keyof MessageRow]: MessageRow[K] | null }
   >(
     db,
     `SELECT c.id AS c_id, c.kind AS c_kind, c.name AS c_name, c.joined AS c_joined,
             (${countUnread("c.id", "c.read_seq")}) AS c_unread,
+            (SELECT count(*) FROM sends s
+             WHERE s.conversation_id = c.id AND s.status = 'queued' AND s.expires_at > ?) AS c_queued,
             ${MESSAGE_COLUMNS}
      FROM conversations c
      LEFT JOIN messages m ON m.seq = (SELECT max(seq) FROM messages WHERE conversation_id = c.id)
      LEFT JOIN members p ON p.user_id = m.user_id
      WHERE c.kind = 'user' OR c.allowed = 1`,
+    now,
   );
-  return rows.map(({ c_id, c_kind, c_name, c_joined, c_unread, ...message }) => ({
+  return rows.map(({ c_id, c_kind, c_name, c_joined, c_unread, c_queued, ...message }) => ({
     id: c_id,
     kind: c_kind,
     name: c_name,
     joined: c_joined,
     unread: c_unread,
+    queued: c_queued,
     last: message.seq === null ? undefined : (message as MessageRow),
   }));
 }

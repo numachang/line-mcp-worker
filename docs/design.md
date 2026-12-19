@@ -40,7 +40,7 @@
 - このアカウントに話しかけられたら知らせる。AI は自分から読みに来ないと気づかないので、人や AI を動かすきっかけにする。本文は知らせず (知らせの先は外のサービス)、会話と送った人の名前だけ
   - 1 対 1: 未読がなかった会話に届いたときだけ (続けて届いても 1 度だけ)
   - グループ: このアカウントへのメンション (`mention.mentionees[].isSelf`) と、このアカウントの発言を引用した返し。グループのふだんの発言は知らせない
-- `replyToken` は保存しない。送るのは常に push (replyToken は 1 分ほどで切れ、AI が確かめてから送るのには間に合わない)
+- `replyToken` は保存しない。1 分ほどで切れ、AI が確かめてから送るのには間に合わない。このアカウントが呼ばれたときに、その場でだけ使う (下の「溜めて、呼ばれたら返信で渡す」)
 
 ## MCP の道具
 
@@ -55,7 +55,8 @@
 | `list_members` | read | `{ conversationId }` → `{ members: [{ userId, name }] }` |
 | `get_quota` | read | `{ conversationId? }` → `{ limit, used, remaining, low, warnBelow, costPerSend?, sendsLeft? }` |
 | `mark_read` | read | `{ conversationId, upToMessageId?, markLineRead? }` → `{ unread, lineRead? }` |
-| `send_message` | write | `{ conversationId, text?, clientMessageId, quoteMessageId?, imageUrl?, imageMediaId? }` → `{ sent, messageId, duplicate, cost, quotaRemaining, quotaLow, sendsLeft?, imageMessageId? }` |
+| `send_message` | write | `{ conversationId, text?, clientMessageId, quoteMessageId?, imageUrl?, imageMediaId?, delivery? }` → `{ sent, messageId, duplicate, cost, quotaRemaining, quotaLow, sendsLeft?, imageMessageId? }`。`delivery: "queue"` なら `{ sent: false, queued: true, clientMessageId, duplicate, cost: 0, expiresAt, queuedInConversation }` |
+| `cancel_queued` | write | `{ clientMessageId }` → `{ canceled }`。溜めて、まだ渡していないものだけ |
 
 - `mark_read` は既定でサーバーの中の印だけを進める。`markLineRead` を付けると、そこまでで最後の相手のメッセージの `markAsReadToken` で LINE の既読も付ける。既読は相手に見えるが、メッセージを送るわけではなく通数も使わないので `read` に入れた。LINE の既読を付けると、Manager のチャットの未読も消える。既定をオフにしたのは、AI が読んだだけで既読が付くと、人が読んだかどうか相手から分からなくなるため
 - `send_message` の本文の `{@userId}` と `{@all}` はメンション (textV2) にする。「@名前」と文字で書いても通知は届かない。メンションできるのは `list_members` で見える人だけ (`mention_not_found`)、1 対 1 ではできない (`mention_not_allowed`)
@@ -81,6 +82,19 @@ AI がファイルを受け取っても、ほかのサービス (Google ドラ�
 - LINE はファイルの中身を `application/octet-stream` で返すことがあるので、名前が `.pdf` なら PDF として扱う
 - PDF は MCP の resource コンテンツ (`blob`) でも返す。クライアントが対応していれば、AI が中身を読める。対応していなくても `downloadUrl` がある
 
+## 溜めて、呼ばれたら返信で渡す
+
+LINE の返信 (reply) は月の通数に数えない。ただし replyToken は 1 回だけ、受けてから 1 分ほどで切れ (LINE は、この時間に頼った作りにしないよう書いている)、AI が確かめてから送るのには間に合わない。そこで、送るものを溜めておき、次に相手から呼ばれたときの replyToken で渡す (`src/reply.ts`)。
+
+- `send_message` の `delivery` で、AI が選ぶ。`push` (既定) はすぐ送って通数を使う。`queue` は溜めて、通数を使わない。急がない返事は `queue` に向く。届くのは相手が呼んだときなので、相手が呼ばなければ届かない
+- 溜めるときも、送信の守り (許可リスト、冪等、回数の上限、文字化け、メンションできる人) は push と同じに通す。通数は使わないので見ない。画像も、溜めるときに取って置く
+- 呼ばれた: グループと複数人トークでは、このアカウントへのメンション (`mention.mentionees[].isSelf`)。1 対 1 では、届いたメッセージ
+- 呼ばれたら、溜めたものを古い順に、LINE のメッセージで 5 つまで (1 回の返信の上限) 返信で渡す。残りは次に呼ばれたときに渡す。渡したものは、このアカウントの発言として残す
+- 溜まっているものがなく、メンションのほかに何も書いていなければ、今月の残り (この会話にあと何回送れるか) を返す。`STATUS_REPLY=off` で止める
+- 同じものを 2 度渡さないよう、渡す前に `sends.status` を `queued` から `sending` に変えて取る。返信に失敗したら `queued` に戻し、3 回失敗したら `failed` にして知らせる
+- 24 時間呼ばれなければ捨てて知らせる (Cron)。渡している途中で止まったまま期限を過ぎたものは、渡せたか分からないので `failed` にして知らせる
+- 返信は Webhook の応答の前に、その場でする (replyToken が切れる前に)
+
 ## 送信の守り
 
 MCP のクライアント (とその先の AI) が誤ったときの害を小さくする。
@@ -88,7 +102,7 @@ MCP のクライアント (とその先の AI) が誤ったときの害を小さ
 1. **送り先の許可リスト**: 許可した会話にだけ送れる。ほかは `conversation_not_allowed`。許可は CLI で付ける
 2. **通数**: 今月の残りが足りなければ送らない (`quota_exceeded`)。グループでは 1 回で人数分を使うので、人数を掛けて見る。送ったあとの残りが `QUOTA_WARN` を下回ったら、送ったうえで知らせる。残りを取っておく下限は置かない (Manager のチャットから手で送る返信は通数に数えないので、取っておく意味がない)
 3. **冪等**: `clientMessageId` (UUID) を必須にする。同じ値は 1 度だけ送り、2 度目は前の結果を返す。LINE の `X-Line-Retry-Key` にも同じ値を渡すので、LINE の側でも二重には送られない
-4. **回数の上限**: 1 時間に `SENDS_PER_HOUR` 回まで (`rate_limited`)。暴走したときの害を小さくする
+4. **回数の上限**: 1 時間に `SENDS_PER_HOUR` 回まで (`rate_limited`)。暴走したときの害を小さくする。溜めたもの (`delivery: "queue"`) も数える
 5. **文字化け**: 本文に置換文字 (U+FFFD) があれば送らない (`garbled_text`)。UTF-8 でない本文はサーバーが読むときに化け、そのまま送るとグループに化けた文が届く (Windows のコマンドラインから Shift_JIS のまま送って、実際に起きた)
 6. **知らせ**: 守りで断ったとき、許可していないグループに招待されたとき、残りが少なくなったときは、`NOTIFY_WEBHOOK` に知らせる (話しかけられたときの知らせは、上の「Webhook で受けて保存する」)
 
