@@ -1,6 +1,7 @@
-// line-mcp-worker の Worker の設定のひな形。wrangler.jsonc に写し、<...> を自分の値にする (README の「入れる」)。
+// line-mcp-worker の Worker の設定。Deploy to Cloudflare のボタンと npm run setup は、これをそのまま使う (README の「入れる」)。
+// D1 は、はじめてのデプロイで database_name の名前で作られ、名前で引かれるので、database_id は書かなくてよい。
 // 秘密 (LINE のチャネルシークレットとアクセストークン、Google のクライアントシークレット、知らせの webhook、
-// ALLOWED_EMAILS) はここに書かず、wrangler secret put で入れる。
+// ALLOWED_EMAILS) はここに書かず、ボタンの画面か wrangler secret put で入れる。
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "line-mcp-worker",
@@ -14,7 +15,6 @@
     {
       "binding": "DB",
       "database_name": "line-mcp-worker",
-      "database_id": "<wrangler d1 create line-mcp-worker が出す id>",
       "migrations_dir": "migrations"
     }
   ],
@@ -29,8 +29,8 @@
   "vars": {
     // 外から見た URL。書かなければ、受けたリクエストの URL (workers.dev か独自のドメイン) を使う
     // "PUBLIC_URL": "https://<line-mcp-worker.example.com>",
-    // 公式アカウントの呼び名。道具の説明と許可の画面に出る
-    "ACCOUNT_NAME": "<公式アカウントの名前>",
+    // 公式アカウントの呼び名。道具の説明と許可の画面に出る。空なら「このアカウント」 (npm run setup が LINE から取って書く)
+    "ACCOUNT_NAME": "",
     // Google のログイン (OAuth のクライアントからつなぐとき)。使わないなら空のまま
     "GOOGLE_CLIENT_ID": "",
     // 知らせ (NOTIFY_WEBHOOK) の送り方。ふだんは URL から見分けるので書かない (discord、json、text)

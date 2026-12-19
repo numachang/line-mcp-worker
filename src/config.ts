@@ -1,5 +1,5 @@
 /*
- * 設定は Worker の環境変数とシークレットで受ける (wrangler.example.jsonc と README の「設定」)。
+ * 設定は Worker の環境変数とシークレットで受ける (wrangler.jsonc と README の「設定」)。
  */
 
 /** Worker に渡るもの。DB と MEDIA は wrangler の設定のバインディング (MEDIA は R2 を使うときだけ) */

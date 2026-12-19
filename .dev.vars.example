@@ -1,0 +1,4 @@
+# Deploy to Cloudflare のボタンが、ここにある名前をシークレットとして聞く (値は使わない)。
+# 手元で wrangler dev を動かすときは、.dev.vars に写して自分の値にする。
+LINE_CHANNEL_SECRET=<チャネルシークレット>
+LINE_CHANNEL_ACCESS_TOKEN=<チャネルアクセストークン (長期)>

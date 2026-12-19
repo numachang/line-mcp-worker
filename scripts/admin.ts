@@ -15,6 +15,7 @@
  *                                                     会話・人・メッセージを JSON に書き出す。--media なら画像なども
  *
  * --local を付けると、wrangler dev の手元の D1 に対して動く。
+ * --config <file> (-c) を付けると、wrangler.jsonc の代わりにその設定の DB に対して動く (wrangler の -c と同じ)。
  */
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -42,8 +43,11 @@ const { values, positionals } = parseArgs({
     local: { type: "boolean", default: false },
     out: { type: "string" },
     media: { type: "string" },
+    config: { type: "string", short: "c" },
   },
 });
+/** wrangler に渡す設定のファイル。なければ wrangler と同じく、今いるフォルダーの wrangler.jsonc */
+const CONFIG_ARGS = values.config === undefined ? [] : ["--config", values.config];
 const [command, id] = positionals;
 
 /** SQL の値。wrangler d1 execute は値を別に渡せないので、SQLite の書き方で埋める */
@@ -71,6 +75,7 @@ function query<T>(statement: string): T[] {
       "DB",
       values.local ? "--local" : "--remote",
       "--json",
+      ...CONFIG_ARGS,
       "--command",
       statement,
     ],
@@ -83,9 +88,9 @@ function wrangler(args: string[]) {
   execFileSync(process.execPath, [WRANGLER, ...args], { stdio: ["ignore", "ignore", "inherit"] });
 }
 
-/** wrangler.jsonc (wrangler と同じく、今いるフォルダーのもの) で R2 を使っていれば、そのバケットの名前 */
+/** 設定 (--config か、今いるフォルダーの wrangler.jsonc) で R2 を使っていれば、そのバケットの名前 */
 function r2Bucket(): string | undefined {
-  const file = path.resolve("wrangler.jsonc");
+  const file = path.resolve(values.config ?? "wrangler.jsonc");
   if (!existsSync(file)) return undefined;
   const config = readFileSync(file, "utf8")
     .split("\n")
@@ -167,6 +172,7 @@ function exportAll() {
           "get",
           `${bucket}/${key}`,
           values.local ? "--local" : "--remote",
+          ...CONFIG_ARGS,
           "--file",
           file,
         ]);

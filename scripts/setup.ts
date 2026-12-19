@@ -4,21 +4,14 @@
  *   npm run setup
  *
  * 1. Cloudflare にログインする (まだなら)
- * 2. wrangler.jsonc をひな形から作り、D1 を作って id を書く。R2 を使うかを聞く
+ * 2. wrangler.jsonc の D1 を (まだなければ) 作る。R2 を使うかを聞く
  * 3. LINE のチャネルアクセストークンを確かめ、公式アカウントの名前を ACCOUNT_NAME に書く
  * 4. マイグレーションを当て、シークレットと一緒にデプロイする
  * 5. LINE の Webhook URL を設定し、届くかを確かめる
  * LINE の Developers Console と Manager の画面でしかできない設定は、確かめられるものは確かめ、最後に一覧で示す。
  */
 import { spawn, spawnSync } from "node:child_process";
-import {
-  copyFileSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
@@ -26,21 +19,24 @@ import { createInterface, type Interface } from "node:readline/promises";
 const ROOT = path.join(import.meta.dirname, "..");
 const WRANGLER = path.join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 const CONFIG = path.join(ROOT, "wrangler.jsonc");
-const EXAMPLE = path.join(ROOT, "wrangler.example.jsonc");
-const DB_NAME = "line-mcp-worker";
 const BUCKET_NAME = "line-mcp-worker-media";
-const DB_ID_PLACEHOLDER = "<wrangler d1 create line-mcp-worker が出す id>";
-const ACCOUNT_PLACEHOLDER = "<公式アカウントの名前>";
+const EMPTY_ACCOUNT_NAME = /^(\s*"ACCOUNT_NAME"\s*:\s*)""/m;
 const LINE_API = "https://api.line.me/v2/bot";
 
-/** ひな形の D1 の id の場所に、作った D1 の id を書く */
-export function withDatabaseId(config: string, id: string): string {
-  return config.replace(JSON.stringify(DB_ID_PLACEHOLDER), JSON.stringify(id));
+/** DB の D1 の名前 (database_name)。デプロイでも、この名前で作られ、引かれる */
+export function databaseName(config: string): string {
+  const name = /^\s*"database_name"\s*:\s*"([^"]+)"/m.exec(config)?.[1];
+  if (name === undefined) throw new Error("wrangler.jsonc に D1 の database_name がない");
+  return name;
 }
 
-/** ひな形の ACCOUNT_NAME に、公式アカウントの名前を書く */
+export function hasAccountName(config: string): boolean {
+  return !EMPTY_ACCOUNT_NAME.test(config);
+}
+
+/** 空の ACCOUNT_NAME に、公式アカウントの名前を書く */
 export function withAccountName(config: string, name: string): string {
-  return config.replace(JSON.stringify(ACCOUNT_PLACEHOLDER), JSON.stringify(name));
+  return config.replace(EMPTY_ACCOUNT_NAME, (_, head: string) => head + JSON.stringify(name));
 }
 
 /** コメントにしてある r2_buckets の行を生かす */
@@ -92,11 +88,11 @@ function deploy(args: string[]): Promise<{ ok: boolean; out: string }> {
   });
 }
 
-function findDatabase(): string | undefined {
+function findDatabase(name: string): string | undefined {
   const { ok, out } = wrangler(["d1", "list", "--json"], { capture: true });
   if (!ok) return undefined;
   const list = JSON.parse(out) as { uuid: string; name: string }[];
-  return list.find((db) => db.name === DB_NAME)?.uuid;
+  return list.find((db) => db.name === name)?.uuid;
 }
 
 function secretNames(): Set<string> {
@@ -150,11 +146,6 @@ async function main() {
     if (whoami.status === 0) console.log("ログイン済み");
     else if (!wrangler(["login"]).ok) throw new Error("ログインできなかった");
 
-    step("wrangler.jsonc");
-    if (!existsSync(CONFIG)) {
-      copyFileSync(EXAMPLE, CONFIG);
-      console.log("wrangler.example.jsonc から作った");
-    }
     let config = readFileSync(CONFIG, "utf8");
     const save = (next: string) => {
       config = next;
@@ -162,19 +153,17 @@ async function main() {
     };
 
     step("D1 (メッセージなどの置き場)");
-    if (config.includes(DB_ID_PLACEHOLDER)) {
-      let id = findDatabase();
-      if (id === undefined) {
-        wrangler(["d1", "create", DB_NAME, "--location", "apac", "--update-config=false"], {
-          capture: true,
-        });
-        id = findDatabase();
-      }
-      if (id === undefined) throw new Error(`D1 (${DB_NAME}) を作れなかった`);
-      save(withDatabaseId(config, id));
-      console.log(`${DB_NAME} (${id}) を wrangler.jsonc に書いた`);
+    const dbName = databaseName(config);
+    let dbId = findDatabase(dbName);
+    if (dbId === undefined) {
+      wrangler(["d1", "create", dbName, "--location", "apac", "--update-config=false"], {
+        capture: true,
+      });
+      dbId = findDatabase(dbName);
+      if (dbId === undefined) throw new Error(`D1 (${dbName}) を作れなかった`);
+      console.log(`${dbName} (${dbId}) を作った`);
     } else {
-      console.log("wrangler.jsonc に書いてある");
+      console.log(`${dbName} (${dbId}) がある`);
     }
 
     step("R2 (画像などの置き場。なくてもよい)");
@@ -219,7 +208,7 @@ async function main() {
         : "知らせの webhook の URL (Discord、Slack、ntfy など。受けないなら空のまま): ",
     );
     if (notify !== "") secrets.NOTIFY_WEBHOOK = notify;
-    if (bot !== undefined && config.includes(ACCOUNT_PLACEHOLDER)) {
+    if (bot !== undefined && !hasAccountName(config)) {
       save(withAccountName(config, bot.displayName));
       console.log(`ACCOUNT_NAME を「${bot.displayName}」にした`);
     }

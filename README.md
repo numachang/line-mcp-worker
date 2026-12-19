@@ -94,6 +94,22 @@ AI (MCP + OAuth) ─────────────────┘
 
 ### 2. Cloudflare に置いて、LINE とつなぐ
 
+置き方は 2 つある。手元に Node.js がなくてもよいならボタン、手元から管理のコマンドも使うなら `npm run setup`。
+
+#### ボタンで置く
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/numachang/line-mcp-worker)
+
+1. ボタンを押し、Cloudflare にログインする。GitHub か GitLab をつなぐと、このリポジトリを写したものが自分のアカウントに作られ、そこに push するたびにデプロイされる
+2. Worker と D1 の名前 (変えてよい)、チャネルシークレット、チャネルアクセストークンを入れて、デプロイする。D1 が作られ、マイグレーションも当たる
+3. `<URL>/healthz` を開いて ok が返るかを確かめる
+4. Developers Console の「Messaging API設定」で、Webhook URL に `<URL>/webhook/line` を入れて「検証」する
+5. 公式アカウントの呼び名は、写したリポジトリの `wrangler.jsonc` の `ACCOUNT_NAME` に書いて push する (書かなければ「このアカウント」)
+
+続きは、下の「続けて、画面で次をする」から。会話の許可などの管理のコマンドは、写したリポジトリを手元に clone して `npm ci` してから使う。
+
+#### npm run setup で置く
+
 ```bash
 git clone https://github.com/numachang/line-mcp-worker.git
 cd line-mcp-worker
@@ -104,7 +120,7 @@ npm run setup
 `npm run setup` が、聞きながら次をまとめてする。何度動かしてもよく、済んだところは飛ばす。
 
 1. Cloudflare にログインする (ブラウザーが開く)
-2. `wrangler.jsonc` をひな形から作り、D1 を作って id を書く。R2 を使うかを聞く (使わなければ D1 に置く)
+2. `wrangler.jsonc` の D1 を (まだなければ) 作る。R2 を使うかを聞く (使わなければ D1 に置く)
 3. チャネルアクセストークンとチャネルシークレット (と、使うなら知らせの webhook) を聞き、トークンが使えるかを確かめて、公式アカウントの名前を `ACCOUNT_NAME` に書く
 4. マイグレーションを当て、シークレットと一緒にデプロイする。workers.dev のサブドメインがまだなければ、ここで決める
 5. LINE の Webhook URL を `<URL>/webhook/line` にして、届くかを確かめる
@@ -130,8 +146,8 @@ npm run admin -- conversations:allow <id>
 
 ```bash
 npx wrangler login
-npx wrangler d1 create line-mcp-worker --location apac   # 出た database_id を控える
-cp wrangler.example.jsonc wrangler.jsonc          # database_id と ACCOUNT_NAME を書く
+npx wrangler d1 create line-mcp-worker --location apac   # wrangler.jsonc の database_name と同じ名前で作る
+# wrangler.jsonc の ACCOUNT_NAME に、公式アカウントの名前を書く (database_id は書かなくてよい)
 npx wrangler secret put LINE_CHANNEL_SECRET
 npx wrangler secret put LINE_CHANNEL_ACCESS_TOKEN
 npm run deploy                                    # D1 のマイグレーションを当ててからデプロイ
@@ -217,7 +233,9 @@ vars は `wrangler.jsonc` に書いて `npm run deploy`、secret は `npx wrangl
 
 書き出す JSON にはトークンや OAuth の表を入れない。D1 をまるごと残すなら `npx wrangler d1 export DB --remote --output backup.sql`。
 
-新しい版にするときは、`git pull`、`npm ci`、`npm run deploy` (マイグレーションも当たる)。
+新しい版にするときは、`git pull`、`npm ci`、`npm run deploy` (マイグレーションも当たる)。ボタンで置いたなら、写したリポジトリにこのリポジトリの変更を取り込んで push する。
+
+`wrangler.jsonc` を書き換えずに自分の設定を別に持つなら、`wrangler.prod.jsonc` (gitignore 済み) に置き、wrangler と管理のコマンドに `-c wrangler.prod.jsonc` を付ける (`npm run admin -- -c wrangler.prod.jsonc conversations:list`、`npx wrangler d1 migrations apply DB --remote -c wrangler.prod.jsonc && npx wrangler deploy -c wrangler.prod.jsonc`)。
 
 ## 知っておくこと
 

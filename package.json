@@ -5,6 +5,19 @@
   "engines": {
     "node": ">=24.9.0"
   },
+  "cloudflare": {
+    "bindings": {
+      "DB": {
+        "description": "メッセージ、トークン、画像などを置く D1。名前は変えてよい。"
+      },
+      "LINE_CHANNEL_SECRET": {
+        "description": "LINE Developers Console のチャネルの「チャネル基本設定」にある**チャネルシークレット**。"
+      },
+      "LINE_CHANNEL_ACCESS_TOKEN": {
+        "description": "同じチャネルの「Messaging API設定」で発行する**チャネルアクセストークン (長期)**。"
+      }
+    }
+  },
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
@@ -15,7 +28,7 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "check": "npm run typecheck && npm run lint && npm test",
-    "build": "wrangler deploy --dry-run --config wrangler.example.jsonc --outdir dist"
+    "build": "wrangler deploy --dry-run --outdir dist"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",

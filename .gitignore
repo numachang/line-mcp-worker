@@ -3,5 +3,5 @@ dist/
 .wrangler/
 .dev.vars
 .env
-# 自分の環境の設定 (wrangler.example.jsonc を写して作る)
-wrangler.jsonc
+# 手元だけの設定 (wrangler.jsonc と分けて持つときに。npx wrangler ... -c wrangler.prod.jsonc で使う)
+wrangler.prod.jsonc
