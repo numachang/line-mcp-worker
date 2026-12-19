@@ -412,7 +412,7 @@ function createServer(deps: Deps): McpServer {
         "clientMessageId は送る内容ごとに新しく作った UUID。応答を受け取れずにやり直すときは同じ値を渡すと、2 度は送らない。" +
         "結果の quotaLow が true なら今月の残りが少ない (sendsLeft はこの会話にあと何回送れるか) ので、利用者に伝える。" +
         "delivery を queue にすると、すぐには送らずに溜め (結果は queued: true)、次にこのアカウントが呼ばれたときに返信で渡す (通数を使わない)。" +
-        "グループではメンションされたとき、1 対 1 では相手からメッセージが届いたとき。急がない返事に向く。相手が呼ばなければ届かず、24 時間で捨てる (知らせが届く)。取り消すには cancel_queued。",
+        "グループではメンションされたとき、1 対 1 では相手からメッセージが届いたとき。1 回で渡しきれなければ、もう一度呼ぶよう相手に添える。急がない返事に向く。相手が呼ばなければ届かず、24 時間で捨てる (知らせが届く)。取り消すには cancel_queued。",
       inputSchema: SendMessageInput,
       annotations: {
         readOnlyHint: false,

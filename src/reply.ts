@@ -7,14 +7,14 @@ import {
   type SentMessage,
   toLineMessages,
 } from "./line";
-import { type QueuedPayload, quotaStatus, recordSent } from "./send";
+import { type QueuedPayload, queuedCount, quotaStatus, recordSent } from "./send";
 
 /*
  * 呼ばれたら返信で返す (docs/design.md の「溜めて、呼ばれたら返信で渡す」)。返信は月の通数に数えない。
  *
  * - 呼ばれた: グループと複数人トークでは、このアカウントへのメンション。1 対 1 では、届いたメッセージ
  * - 溜まっているもの (send_message の delivery: queue) を、古いものから、LINE のメッセージで 5 つまで渡す。
- *   残りは次に呼ばれたときに渡す
+ *   渡しきれないときは 4 つまでにして、最後に「まだ N 件ある。もう一度呼んで」と添える
  * - 溜まっているものがなく、メンションだけ (ほかに何も書いていない) なら、今月の残りを返す (STATUS_REPLY)
  * - replyToken は 1 回だけ、受けてから 1 分ほどで切れるので保存しない。Webhook の中で、その場で使う
  * - 同じものを 2 度渡さないよう、渡す前に status を queued から sending に変えて取る。返信に失敗したら queued に
@@ -90,32 +90,56 @@ async function deliverQueued(
      ORDER BY requested_at, rowid LIMIT ?`,
     conversation.id,
     deps.now(),
-    MAX_MESSAGES_PER_REQUEST,
+    MAX_MESSAGES_PER_REQUEST + 1,
   );
-  const picked: { id: string; payload: QueuedPayload; count: number; attempts: number }[] = [];
-  let count = 0;
-  for (const row of rows) {
+  const queued = rows.map((row) => {
     const payload = JSON.parse(row.payload) as QueuedPayload;
-    const n = toLineMessages(outgoingOf(payload)).length;
-    if (count + n > MAX_MESSAGES_PER_REQUEST) break;
+    return {
+      id: row.client_message_id,
+      payload,
+      count: toLineMessages(outgoingOf(payload)).length,
+      attempts: row.attempts + 1,
+    };
+  });
+  /** 古いものから、LINE のメッセージで budget に収まるだけ */
+  const within = (budget: number) => {
+    let total = 0;
+    const out: typeof queued = [];
+    for (const item of queued) {
+      if (total + item.count > budget) break;
+      out.push(item);
+      total += item.count;
+    }
+    return out;
+  };
+  let chosen = within(MAX_MESSAGES_PER_REQUEST);
+  // 渡しきれないなら、最後の 1 つを「まだある」の案内に空ける
+  if (chosen.length < queued.length) chosen = within(MAX_MESSAGES_PER_REQUEST - 1);
+  const picked: typeof queued = [];
+  for (const item of chosen) {
     const claimed = await run(
       db,
       `UPDATE sends SET status = 'sending', attempts = attempts + 1
        WHERE client_message_id = ? AND status = 'queued'`,
-      row.client_message_id,
+      item.id,
     );
-    if (claimed.changes === 0) continue;
-    picked.push({ id: row.client_message_id, payload, count: n, attempts: row.attempts + 1 });
-    count += n;
+    if (claimed.changes > 0) picked.push(item);
   }
   if (picked.length === 0) return false;
 
+  const left = await queuedCount(deps, conversation.id);
+  const count = picked.reduce((n, p) => n + p.count, 0);
+  const notice =
+    left > 0 && count < MAX_MESSAGES_PER_REQUEST
+      ? `まだ ${left} 件預かっています。続きは${conversation.kind === "user" ? "、またメッセージを送ってください" : "、もう一度メンションしてください"}。`
+      : undefined;
+
   let sent: SentMessage[];
   try {
-    sent = await deps.line.reply(
-      replyToken,
-      picked.map((p) => outgoingOf(p.payload)),
-    );
+    sent = await deps.line.reply(replyToken, [
+      ...picked.map((p) => outgoingOf(p.payload)),
+      ...(notice === undefined ? [] : [{ text: notice }]),
+    ]);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     for (const p of picked) {
@@ -149,6 +173,9 @@ async function deliverQueued(
       p.id,
     );
     await recordSent(deps, conversation.id, p.payload, mine);
+  }
+  if (notice !== undefined) {
+    await recordSent(deps, conversation.id, { display: notice }, sent.slice(offset));
   }
   return true;
 }

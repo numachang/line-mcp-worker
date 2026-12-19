@@ -447,15 +447,34 @@ describe("溜めて、呼ばれたら返信で渡す", () => {
     ]);
   });
 
-  it("1 回で渡すのは LINE のメッセージ 5 つまで。残りは次に呼ばれたときに渡す", async () => {
-    const { app, send, replies } = await setup();
+  it("1 回で渡すのは LINE のメッセージ 5 つまで。渡しきれなければ 4 つにして、もう一度呼ぶよう添える", async () => {
+    const { app, send, replies, deps } = await setup();
     for (const n of [1, 2, 3, 4, 5, 6]) {
       await send({ conversationId: GROUP, text: `その ${n}`, delivery: "queue" });
     }
     await postWebhook(app, [mention("rt-1"), mention("rt-2")]);
     expect(replies.map((r) => r.items.map((i) => i.text))).toEqual([
+      [
+        "その 1",
+        "その 2",
+        "その 3",
+        "その 4",
+        "まだ 2 件預かっています。続きは、もう一度メンションしてください。",
+      ],
+      ["その 5", "その 6"],
+    ]);
+    expect(
+      await get(deps.db, "SELECT text FROM messages WHERE text LIKE 'まだ%' AND user_id IS NULL"),
+    ).toBeDefined();
+
+    // ちょうど 5 つなら、案内を添えずに全部渡す
+    const exact = await setup();
+    for (const n of [1, 2, 3, 4, 5]) {
+      await exact.send({ conversationId: GROUP, text: `その ${n}`, delivery: "queue" });
+    }
+    await postWebhook(exact.app, [mention("rt-3")]);
+    expect(exact.replies.map((r) => r.items.map((i) => i.text))).toEqual([
       ["その 1", "その 2", "その 3", "その 4", "その 5"],
-      ["その 6"],
     ]);
   });
 
