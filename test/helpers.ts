@@ -25,7 +25,13 @@ export type TestApp = ReturnType<typeof bindApp>;
 
 export function createTestDeps(
   overrides: Partial<LineApi> = {},
-  options: { oauth?: boolean; fetch?: typeof fetch; d1Media?: boolean; statusReply?: boolean } = {},
+  options: {
+    oauth?: boolean;
+    fetch?: typeof fetch;
+    d1Media?: boolean;
+    statusReply?: boolean;
+    notifyAddressed?: boolean;
+  } = {},
 ) {
   const db = createTestD1();
   const notices: string[] = [];
@@ -87,6 +93,7 @@ export function createTestDeps(
     lineChannelSecret: SECRET,
     lineChannelAccessToken: "x",
     notify: undefined,
+    notifyAddressed: options.notifyAddressed ?? true,
     mediaRetentionDays: 365,
     quotaWarn: 20,
     sendsPerHour: 10,

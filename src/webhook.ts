@@ -12,7 +12,8 @@ import { answerCall, callOf } from "./reply";
  * - replyToken は保存しない。このアカウントが呼ばれたら (グループでのメンション、1 対 1 で届いたメッセージ)、
  *   その場で使って、溜めた返事か今月の残りを返す (reply.ts)
  * - 名前とメディアの取得は時間がかかるので、ここでは印だけ付け、jobs.ts があとで取る
- * - このアカウントに話しかけられたら知らせる (noticeIfAddressed)。AI は自分から読みに来ないと気づかないので
+ * - このアカウントに話しかけられたら知らせる (noticeIfAddressed)。AI は自分から読みに来ないと気づかないので。
+ *   AI が自分で見に来るなら要らないので、NOTIFY_ADDRESSED=off で止められる
  */
 
 type Source =
@@ -223,7 +224,7 @@ async function saveMessage(deps: Deps, event: LineEvent, conversation: Conversat
     if (call !== undefined && event.replyToken !== undefined) {
       await answerCall(deps, conversation, event.replyToken, call);
     }
-    await noticeIfAddressed(deps, message, conversation, userId);
+    if (deps.config.notifyAddressed) await noticeIfAddressed(deps, message, conversation, userId);
   }
 }
 

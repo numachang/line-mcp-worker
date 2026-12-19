@@ -17,6 +17,12 @@ describe("config", () => {
     expect(config.publicUrl.origin).toBe("https://line.example.com");
   });
 
+  it("NOTIFY_ADDRESSED は既定で on。off で止める", () => {
+    expect(readConfig(line).notifyAddressed).toBe(true);
+    expect(readConfig({ ...line, NOTIFY_ADDRESSED: "off" }).notifyAddressed).toBe(false);
+    expect(() => readConfig({ ...line, NOTIFY_ADDRESSED: "yes" })).toThrow("NOTIFY_ADDRESSED");
+  });
+
   it("STATUS_REPLY は既定で on。off で止め、ほかの値は断る", () => {
     expect(readConfig(line).statusReply).toBe(true);
     expect(readConfig({ ...line, STATUS_REPLY: "OFF" }).statusReply).toBe(false);

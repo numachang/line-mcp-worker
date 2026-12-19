@@ -125,6 +125,25 @@ describe("webhook", () => {
     ]);
   });
 
+  it("NOTIFY_ADDRESSED=off なら、話しかけられても知らせない (保存はする)", async () => {
+    const { app, deps, notices } = createTestDeps({}, { notifyAddressed: false });
+    await allowGroup(deps);
+    await postWebhook(app, [
+      textEvent("ねえ", { source: { type: "user", userId: MOM } }),
+      textEvent("@テスト 明日の天気は?", {
+        message: {
+          id: "501",
+          type: "text",
+          text: "@テスト 明日の天気は?",
+          mention: { mentionees: [{ index: 0, length: 4, type: "user", isSelf: true }] },
+        },
+      }),
+    ]);
+    expect(notices).toEqual([]);
+    const saved = await get<{ n: number }>(deps.db, "SELECT count(*) AS n FROM messages");
+    expect(saved?.n).toBe(2);
+  });
+
   it("名前とメディアをあとで取り、期限を過ぎたメディアを消す", async () => {
     const { app, deps, advance, files } = createTestDeps();
     await allowGroup(deps);

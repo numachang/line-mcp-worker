@@ -12,6 +12,7 @@ export type Env = {
   ACCOUNT_NAME?: string;
   NOTIFY_WEBHOOK?: string;
   NOTIFY_FORMAT?: string;
+  NOTIFY_ADDRESSED?: string;
   MEDIA_RETENTION_DAYS?: string;
   QUOTA_WARN?: string;
   SENDS_PER_HOUR?: string;
@@ -35,6 +36,8 @@ export type Config = {
   lineChannelAccessToken: string;
   /** 知らせの送り先 (Discord、Slack、ntfy などの webhook)。なければログに出すだけ */
   notify: NotifyTarget | undefined;
+  /** このアカウントに話しかけられたら知らせる (NOTIFY_ADDRESSED=off で止める。ほかの知らせは止めない) */
+  notifyAddressed: boolean;
   /** 画像などのメディアを残す日数 */
   mediaRetentionDays: number;
   /** 送ったあとの今月の残りが、これを下回ったら知らせる (送るのは止めない) */
@@ -131,6 +134,7 @@ export function readConfig(env: Vars, requestOrigin = "http://localhost"): Confi
     lineChannelSecret: text(env, "LINE_CHANNEL_SECRET") as string,
     lineChannelAccessToken: text(env, "LINE_CHANNEL_ACCESS_TOKEN") as string,
     notify: readNotify(env),
+    notifyAddressed: readSwitch(env, "NOTIFY_ADDRESSED", true),
     mediaRetentionDays: number("MEDIA_RETENTION_DAYS", 365),
     quotaWarn: number("QUOTA_WARN", 20),
     sendsPerHour: number("SENDS_PER_HOUR", 10),
