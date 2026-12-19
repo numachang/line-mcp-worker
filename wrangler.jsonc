@@ -31,8 +31,8 @@
     // "PUBLIC_URL": "https://<line-mcp-worker.example.com>",
     // 公式アカウントの呼び名。道具の説明と許可の画面に出る。空なら「このアカウント」 (npm run setup が LINE から取って書く)
     "ACCOUNT_NAME": "",
-    // Google のログイン (OAuth のクライアントからつなぐとき)。使わないなら空のまま
-    "GOOGLE_CLIENT_ID": "",
+    // Google のログイン (OAuth のクライアントからつなぐとき)。使うときはコメントを外して書く
+    // "GOOGLE_CLIENT_ID": "<クライアント ID>.apps.googleusercontent.com",
     // 知らせ (NOTIFY_WEBHOOK) の送り方。ふだんは URL から見分けるので書かない (discord、json、text)
     // "NOTIFY_FORMAT": "text",
     "QUOTA_WARN": "20",

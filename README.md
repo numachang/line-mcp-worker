@@ -101,10 +101,9 @@ AI (MCP + OAuth) ─────────────────┘
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/numachang/line-mcp-worker)
 
 1. ボタンを押し、Cloudflare にログインする。GitHub か GitLab をつなぐと、このリポジトリを写したものが自分のアカウントに作られ、そこに push するたびにデプロイされる
-2. Worker と D1 の名前 (変えてよい)、チャネルシークレット、チャネルアクセストークンを入れて、デプロイする。D1 が作られ、マイグレーションも当たる
+2. Worker と D1 の名前 (変えてよい)、チャネルシークレット、チャネルアクセストークン、`ACCOUNT_NAME` (公式アカウントの呼び名。道具の説明と許可の画面に出る) を入れて、デプロイする。D1 が作られ、マイグレーションも当たる
 3. `<URL>/healthz` を開いて ok が返るかを確かめる
 4. Developers Console の「Messaging API設定」で、Webhook URL に `<URL>/webhook/line` を入れて「検証」する
-5. 公式アカウントの呼び名は、写したリポジトリの `wrangler.jsonc` の `ACCOUNT_NAME` に書いて push する (書かなければ「このアカウント」)
 
 続きは、下の「続けて、画面で次をする」から。会話の許可などの管理のコマンドは、写したリポジトリを手元に clone して `npm ci` してから使う。
 
@@ -177,7 +176,7 @@ claude mcp add --transport http line <URL>/mcp --header "Authorization: Bearer <
 4. 出たクライアント ID とシークレットを設定して、デプロイし直す
 
 ```bash
-# wrangler.jsonc の vars の GOOGLE_CLIENT_ID に、クライアント ID を書いてから
+# wrangler.jsonc の vars の GOOGLE_CLIENT_ID のコメントを外し、クライアント ID を書いてから
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 npx wrangler secret put ALLOWED_EMAILS        # 許可の画面でログインしてよいメール (カンマ区切り)
 npm run deploy
