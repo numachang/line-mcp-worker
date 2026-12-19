@@ -478,6 +478,66 @@ describe("溜めて、呼ばれたら返信で渡す", () => {
     ]);
   });
 
+  it("溜めたものを会話ごとに一覧にする。本文は頭の 40 文字まで", async () => {
+    const { app, send, client, deps } = await setup();
+    await postWebhook(app, [textEvent("やあ", { source: { type: "user", userId: MOM } })]);
+    await run(deps.db, "UPDATE conversations SET allowed = 1 WHERE id = ?", MOM);
+    await run(deps.db, "UPDATE conversations SET name = '家族' WHERE id = ?", GROUP);
+    const long = "あ".repeat(41);
+    const first = randomUUID();
+    await send({ conversationId: GROUP, text: long, delivery: "queue", clientMessageId: first });
+    const second = randomUUID();
+    await send({ conversationId: MOM, text: "あとで", delivery: "queue", clientMessageId: second });
+    await send({ conversationId: GROUP, text: "すぐ送る" });
+
+    const list = (await client.callTool({ name: "list_queued", arguments: {} })) as ToolResult;
+    expect(list.structuredContent).toEqual({
+      conversations: [
+        {
+          id: GROUP,
+          name: "家族",
+          queued: [
+            {
+              clientMessageId: first,
+              preview: `${"あ".repeat(40)}…`,
+              queuedAt: "2026-12-16 21:00",
+              expiresAt: "2026-12-17 21:00",
+            },
+          ],
+        },
+        {
+          id: MOM,
+          name: "(名前不明)",
+          queued: [
+            {
+              clientMessageId: second,
+              preview: "あとで",
+              queuedAt: "2026-12-16 21:00",
+              expiresAt: "2026-12-17 21:00",
+            },
+          ],
+        },
+      ],
+    });
+    const one = (await client.callTool({
+      name: "list_queued",
+      arguments: { conversationId: MOM },
+    })) as ToolResult;
+    expect(one.structuredContent).toMatchObject({ conversations: [{ id: MOM }] });
+    expect((one.structuredContent as { conversations: unknown[] }).conversations).toHaveLength(1);
+
+    // 渡したものは出てこない。read だけのトークンでも見られる
+    await postWebhook(app, [mention("rt-1")]);
+    const readOnly = await setup({ write: false });
+    const empty = (await readOnly.client.callTool({
+      name: "list_queued",
+      arguments: {},
+    })) as ToolResult;
+    expect(empty.structuredContent).toEqual({ conversations: [] });
+    const after = (await client.callTool({ name: "list_queued", arguments: {} })) as ToolResult;
+    expect(after.structuredContent).toMatchObject({ conversations: [{ id: MOM }] });
+  });
+
   it("取り消せる。呼ばれないまま 24 時間たてば捨てて知らせる", async () => {
     const { app, send, replies, client, advance, notices, text, deps } = await setup();
     const canceled = randomUUID();

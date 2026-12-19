@@ -57,6 +57,7 @@ LINE 公式アカウントなら Messaging API が使える。公式アカウン
 | `get_quota` | read | 今月送れる残りと、その会話に 1 回送ると何通分か |
 | `mark_read` | read | 未読の印を進める。指定すれば LINE の既読も付ける |
 | `send_message` | write | このアカウントとして送る。`{@userId}` / `{@all}` でメンション。画像 (URL か、届いた画像) も送れる。すぐ送る (通数を使う) か、溜めておいて次に呼ばれたときに返信で渡す (通数を使わない) かを選べる |
+| `list_queued` | read | 溜めて、まだ渡していないものの一覧 (会話ごとに、本文の頭、期限) |
 | `cancel_queued` | write | 溜めて、まだ渡していないものを取り消す |
 
 詳しい形と決まりは [docs/design.md](docs/design.md)。

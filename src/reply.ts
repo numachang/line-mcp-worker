@@ -213,6 +213,65 @@ async function label(deps: Deps, conversationId: string): Promise<string> {
   );
 }
 
+/** 本文の頭として見せる長さ */
+const PREVIEW_CHARS = 40;
+
+export type QueuedItem = {
+  clientMessageId: string;
+  conversationId: string;
+  conversationName: string | null;
+  /** 本文の頭 (メンションは @表示名)。本文がなければ undefined */
+  preview: string | undefined;
+  hasImage: boolean;
+  queuedAt: number;
+  expiresAt: number;
+  /** 渡そうとして失敗した回数 */
+  attempts: number;
+};
+
+/** 溜めて、まだ渡していないもの (渡している途中のものも)。古い順 */
+export async function listQueued(deps: Deps, conversationId?: string): Promise<QueuedItem[]> {
+  const rows = await all<{
+    client_message_id: string;
+    conversation_id: string;
+    name: string | null;
+    payload: string;
+    requested_at: number;
+    expires_at: number;
+    attempts: number;
+  }>(
+    deps.db,
+    `SELECT s.client_message_id, s.conversation_id, c.name, s.payload, s.requested_at, s.expires_at,
+            s.attempts
+     FROM sends s JOIN conversations c ON c.id = s.conversation_id
+     WHERE s.delivery = 'reply' AND s.status IN ('queued', 'sending') AND s.expires_at > ?
+       AND (? IS NULL OR s.conversation_id = ?)
+     ORDER BY s.requested_at, s.rowid`,
+    deps.now(),
+    conversationId ?? null,
+    conversationId ?? null,
+  );
+  return rows.map((row) => {
+    const payload = JSON.parse(row.payload) as QueuedPayload;
+    const chars = payload.display === undefined ? undefined : [...payload.display];
+    return {
+      clientMessageId: row.client_message_id,
+      conversationId: row.conversation_id,
+      conversationName: row.name,
+      preview:
+        chars === undefined
+          ? undefined
+          : chars.length > PREVIEW_CHARS
+            ? `${chars.slice(0, PREVIEW_CHARS).join("")}…`
+            : chars.join(""),
+      hasImage: payload.image !== undefined,
+      queuedAt: row.requested_at,
+      expiresAt: row.expires_at,
+      attempts: row.attempts,
+    };
+  });
+}
+
 /** 溜めたものを取り消す。まだ渡していなければ true */
 export async function cancelQueued(deps: Deps, clientMessageId: string): Promise<boolean> {
   const row = await get<{ payload: string }>(

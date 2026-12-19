@@ -23,7 +23,7 @@ import {
   unreadCount,
 } from "./messages";
 import { authenticateOAuthToken, mcpResource, resourceMetadataUrl } from "./oauth";
-import { cancelQueued } from "./reply";
+import { cancelQueued, listQueued } from "./reply";
 import { quotaStatus, sendMessage } from "./send";
 import { authenticateToken } from "./tokens";
 
@@ -106,6 +106,9 @@ const SendMessageInput = z.object({
     .describe(
       "push (既定): すぐ送り、月の通数を使う。queue: 溜めておき、次にこのアカウントが呼ばれたとき (グループでメンションされる、1 対 1 で相手からメッセージが届く) に返信で渡す。通数を使わない。24 時間呼ばれなければ捨てる",
     ),
+});
+const ListQueuedInput = z.object({
+  conversationId: ConversationIdSchema.optional().describe("この会話だけ。省くとすべての会話"),
 });
 const CancelQueuedInput = z.object({
   clientMessageId: z.uuid().describe("send_message で溜めたときの clientMessageId"),
@@ -443,11 +446,50 @@ function createServer(deps: Deps): McpServer {
   );
 
   server.registerTool(
+    "list_queued",
+    {
+      title: "溜めた返事の一覧",
+      description:
+        "send_message の delivery: queue で溜めて、まだ渡していない返事を、溜めた古い順に返す。会話ごとに、本文の頭 (40 文字まで)、画像の有無、溜めた時刻と期限 (JST)、渡そうとして失敗した回数。" +
+        "期限が近いものは、どこで呼べば受け取れるかを利用者に伝え直すか、急ぐなら cancel_queued で取り消して push で送り直す。",
+      inputSchema: ListQueuedInput,
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ conversationId }) => {
+      const items = await listQueued(deps, conversationId);
+      const conversations = new Map<
+        string,
+        { id: string; name: string; queued: Record<string, unknown>[] }
+      >();
+      for (const item of items) {
+        let group = conversations.get(item.conversationId);
+        if (group === undefined) {
+          group = {
+            id: item.conversationId,
+            name: item.conversationName ?? "(名前不明)",
+            queued: [],
+          };
+          conversations.set(item.conversationId, group);
+        }
+        group.queued.push({
+          clientMessageId: item.clientMessageId,
+          ...(item.preview !== undefined && { preview: item.preview }),
+          ...(item.hasImage && { image: true }),
+          queuedAt: formatJst(item.queuedAt),
+          expiresAt: formatJst(item.expiresAt),
+          ...(item.attempts > 0 && { failedAttempts: item.attempts }),
+        });
+      }
+      return result({ conversations: [...conversations.values()] });
+    },
+  );
+
+  server.registerTool(
     "cancel_queued",
     {
       title: "溜めた返事を取り消す",
       description:
-        "send_message の delivery: queue で溜めて、まだ渡していない返事を取り消す。渡したあとは取り消せない。",
+        "send_message の delivery: queue で溜めて、まだ渡していない返事を取り消す。渡したあとは取り消せない。clientMessageId は list_queued で見られる。",
       inputSchema: CancelQueuedInput,
       annotations: {
         readOnlyHint: false,
@@ -543,6 +585,7 @@ for (const [schema, sample] of [
   [GetQuotaInput, {}],
   [MarkReadInput, { conversationId: "C" }],
   [SendMessageInput, { conversationId: "C", text: "t", clientMessageId: "x" }],
+  [ListQueuedInput, {}],
   [CancelQueuedInput, { clientMessageId: "x" }],
 ] as const) {
   schema.safeParse(sample);

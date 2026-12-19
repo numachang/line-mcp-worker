@@ -56,6 +56,7 @@
 | `get_quota` | read | `{ conversationId? }` → `{ limit, used, remaining, low, warnBelow, costPerSend?, sendsLeft? }` |
 | `mark_read` | read | `{ conversationId, upToMessageId?, markLineRead? }` → `{ unread, lineRead? }` |
 | `send_message` | write | `{ conversationId, text?, clientMessageId, quoteMessageId?, imageUrl?, imageMediaId?, delivery? }` → `{ sent, messageId, duplicate, cost, quotaRemaining, quotaLow, sendsLeft?, imageMessageId? }`。`delivery: "queue"` なら `{ sent: false, queued: true, clientMessageId, duplicate, cost: 0, expiresAt, queuedInConversation }` |
+| `list_queued` | read | `{ conversationId? }` → `{ conversations: [{ id, name, queued: [{ clientMessageId, preview?, image?, queuedAt, expiresAt, failedAttempts? }] }] }`。溜めて、まだ渡していないもの。`preview` は本文の頭 40 文字 |
 | `cancel_queued` | write | `{ clientMessageId }` → `{ canceled }`。溜めて、まだ渡していないものだけ |
 
 - `mark_read` は既定でサーバーの中の印だけを進める。`markLineRead` を付けると、そこまでで最後の相手のメッセージの `markAsReadToken` で LINE の既読も付ける。既読は相手に見えるが、メッセージを送るわけではなく通数も使わないので `read` に入れた。LINE の既読を付けると、Manager のチャットの未読も消える。既定をオフにしたのは、AI が読んだだけで既読が付くと、人が読んだかどうか相手から分からなくなるため
