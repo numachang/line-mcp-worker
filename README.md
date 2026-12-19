@@ -234,7 +234,15 @@ vars は `wrangler.jsonc` に書いて `npm run deploy`、secret は `npx wrangl
 
 新しい版にするときは、`git pull`、`npm ci`、`npm run deploy` (マイグレーションも当たる)。ボタンで置いたなら、写したリポジトリにこのリポジトリの変更を取り込んで push する。
 
-`wrangler.jsonc` を書き換えずに自分の設定を別に持つなら、`wrangler.prod.jsonc` (gitignore 済み) に置き、wrangler と管理のコマンドに `-c wrangler.prod.jsonc` を付ける (`npm run admin -- -c wrangler.prod.jsonc conversations:list`、`npx wrangler d1 migrations apply DB --remote -c wrangler.prod.jsonc && npx wrangler deploy -c wrangler.prod.jsonc`)。
+`wrangler.jsonc` を書き換えずに自分の設定を別に持つなら、`wrangler.prod.jsonc` (gitignore 済み) に置き、`:prod` の付いたコマンドを使う。
+
+| コマンド | すること |
+| --- | --- |
+| `npm run deploy:prod` | `wrangler.prod.jsonc` の Worker に、マイグレーションを当ててからデプロイする |
+| `npm run admin:prod -- <コマンド>` | `wrangler.prod.jsonc` の DB に対して、上の管理のコマンドを動かす |
+| `npm run secrets:prod` | `.env` (gitignore 済み) のシークレットを、`wrangler.prod.jsonc` の Worker にまとめて送る |
+
+wrangler を直に使うときは `-c wrangler.prod.jsonc` を付ける。
 
 ## 知っておくこと
 

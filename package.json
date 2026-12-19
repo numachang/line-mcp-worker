@@ -21,8 +21,11 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "deploy:prod": "wrangler d1 migrations apply DB --remote -c wrangler.prod.jsonc && wrangler deploy -c wrangler.prod.jsonc",
     "setup": "node scripts/setup.ts",
     "admin": "node scripts/admin.ts",
+    "admin:prod": "node scripts/admin.ts -c wrangler.prod.jsonc",
+    "secrets:prod": "wrangler secret bulk .env -c wrangler.prod.jsonc",
     "typecheck": "tsc --noEmit",
     "lint": "biome check --error-on-warnings .",
     "format": "biome check --write .",
