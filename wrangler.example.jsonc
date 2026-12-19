@@ -1,0 +1,42 @@
+// line-mcp-worker の Worker の設定のひな形。wrangler.jsonc に写し、<...> を自分の値にする (README の「入れる」)。
+// 秘密 (LINE のチャネルシークレットとアクセストークン、Google のクライアントシークレット、知らせの webhook、
+// ALLOWED_EMAILS) はここに書かず、wrangler secret put で入れる。
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "line-mcp-worker",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  // 名前とメディアを取る仕事、期限の切れたものの片付け
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "line-mcp-worker",
+      "database_id": "<wrangler d1 create line-mcp-worker が出す id>",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // 画像などは、既定では D1 に置く (1 つ 1.4 MB まで。超えるものは種類と大きさだけ残す)。
+  // R2 に置くときは、npx wrangler r2 bucket create line-mcp-worker-media で作り、下の行のコメントを外す
+  // (R2 は無料の枠の中でも、支払い方法の登録が要る)
+  // "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "line-mcp-worker-media" }],
+  // 既定は workers.dev の URL (https://line-mcp-worker.<サブドメイン>.workers.dev) で出す。独自のドメインで出すときは、
+  // 下の 2 行のコメントを外す (ドメインは Cloudflare で管理していること)。
+  // "workers_dev": false,
+  // "routes": [{ "pattern": "<line-mcp-worker.example.com>", "custom_domain": true }],
+  "vars": {
+    // 外から見た URL。書かなければ、受けたリクエストの URL (workers.dev か独自のドメイン) を使う
+    // "PUBLIC_URL": "https://<line-mcp-worker.example.com>",
+    // 公式アカウントの呼び名。道具の説明と許可の画面に出る
+    "ACCOUNT_NAME": "<公式アカウントの名前>",
+    // Google のログイン (OAuth のクライアントからつなぐとき)。使わないなら空のまま
+    "GOOGLE_CLIENT_ID": "",
+    // 知らせ (NOTIFY_WEBHOOK) の送り方。ふだんは URL から見分けるので書かない (discord、json、text)
+    // "NOTIFY_FORMAT": "text",
+    "QUOTA_WARN": "20",
+    "SENDS_PER_HOUR": "10",
+    "MEDIA_RETENTION_DAYS": "365"
+  }
+}

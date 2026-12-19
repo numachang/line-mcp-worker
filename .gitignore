@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.env
+# 自分の環境の設定 (wrangler.example.jsonc を写して作る)
+wrangler.jsonc
